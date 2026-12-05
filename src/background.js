@@ -20,13 +20,37 @@ chrome.action.onClicked.addListener((tab) => {
 });
 
 chrome.runtime.onInstalled.addListener(async () => {
-  const { autoPip } = await chrome.storage.local.get({ autoPip: true });
+  const { autoPip, speedBadge } = await chrome.storage.local.get({
+    autoPip: true,
+    speedBadge: "left",
+  });
+  const place = speedBadge === "center" || speedBadge === "right" ? speedBadge : "left";
+  await chrome.contextMenus.removeAll();
   chrome.contextMenus.create({
     id: "autoPip",
     contexts: ["action"],
     title: "Automatic picture-in-picture (BETA)",
     type: "checkbox",
     checked: autoPip,
+  });
+  chrome.contextMenus.create({
+    id: "speedBadge",
+    contexts: ["action"],
+    title: "Speed badge",
+  });
+  [
+    ["speedBadgeLeft", "Top left", "left"],
+    ["speedBadgeCenter", "Top center", "center"],
+    ["speedBadgeRight", "Top right", "right"],
+  ].forEach(([id, title, value]) => {
+    chrome.contextMenus.create({
+      id,
+      parentId: "speedBadge",
+      contexts: ["action"],
+      title,
+      type: "radio",
+      checked: place === value,
+    });
   });
   updateContentScripts(autoPip);
 });
@@ -38,9 +62,18 @@ chrome.runtime.onStartup.addListener(async () => {
   updateContentScripts(autoPip);
 });
 
-chrome.contextMenus.onClicked.addListener(({ checked: autoPip }) => {
-  chrome.storage.local.set({ autoPip });
-  updateContentScripts(autoPip);
+chrome.contextMenus.onClicked.addListener((info) => {
+  if (info.menuItemId === "autoPip") {
+    chrome.storage.local.set({ autoPip: info.checked });
+    updateContentScripts(info.checked);
+    return;
+  }
+  const place = {
+    speedBadgeLeft: "left",
+    speedBadgeCenter: "center",
+    speedBadgeRight: "right",
+  }[info.menuItemId];
+  if (place) chrome.storage.local.set({ speedBadge: place });
 });
 
 // Chrome keeps a single Picture-in-Picture window. The first tab to open

@@ -99,6 +99,7 @@ function pipState() {
     speedSource: null,
     onRateChange: null,
     speedLabel: null,
+    speedBadge: 'left',
     pageSpeedBadge: null,
     pageSpeedHidden: false,
     pageSpeedTimer: 0,
@@ -533,6 +534,79 @@ function ensurePageSpeedBadge() {
   return badge;
 }
 
+function normalizeSpeedPlace(place) {
+  if (place === 'center' || place === 'right') return place;
+  return 'left';
+}
+
+// Page badges are fixed to the video rectangle. The PiP badge is absolute
+// inside the PiP window, so it uses the same three anchors without a rect.
+function speedBadgeAnchor(rect, place) {
+  place = normalizeSpeedPlace(place);
+  if (!rect) {
+    if (place === 'center') return { left: '50%', right: 'auto', transform: 'translateX(-50%)' };
+    if (place === 'right') return { left: 'auto', right: '10px', transform: 'none' };
+    return { left: '10px', right: 'auto', transform: 'none' };
+  }
+  var top = Math.round(rect.top + 10) + 'px';
+  if (place === 'center') {
+    return {
+      top: top,
+      left: Math.round(rect.left + rect.width / 2) + 'px',
+      right: 'auto',
+      transform: 'translateX(-50%)'
+    };
+  }
+  if (place === 'right') {
+    return {
+      top: top,
+      left: Math.round(rect.right - 10) + 'px',
+      right: 'auto',
+      transform: 'translateX(-100%)'
+    };
+  }
+  return {
+    top: top,
+    left: Math.round(rect.left + 10) + 'px',
+    right: 'auto',
+    transform: 'none'
+  };
+}
+
+function assignSpeedBadgeAnchor(badge, anchor) {
+  if (!badge || !badge.style || !anchor) return;
+  if (anchor.top) badge.style.top = anchor.top;
+  badge.style.left = anchor.left;
+  badge.style.right = anchor.right;
+  badge.style.transform = anchor.transform;
+}
+
+function applySpeedBadgePlace(place) {
+  var state = pipState();
+  state.speedBadge = normalizeSpeedPlace(place);
+  assignSpeedBadgeAnchor(state.speedLabel, speedBadgeAnchor(null, state.speedBadge));
+  placePageSpeedBadge();
+}
+
+function loadSpeedBadgePlace() {
+  var state = pipState();
+  if (state.speedBadgeListening) return;
+  state.speedBadgeListening = true;
+  if (!globalThis.chrome || !chrome.storage || !chrome.storage.local) return;
+  try {
+    chrome.storage.local.get({ speedBadge: 'left' }, function (data) {
+      var err = chrome.runtime && chrome.runtime.lastError;
+      if (err) return;
+      applySpeedBadgePlace(data && data.speedBadge);
+    });
+  } catch (e) {}
+  if (!chrome.storage.onChanged) return;
+  chrome.storage.onChanged.addListener(function (changes, area) {
+    if (area !== 'local' || !changes.speedBadge) return;
+    applySpeedBadgePlace(changes.speedBadge.newValue);
+  });
+}
+
 function placePageSpeedBadge() {
   var badge = ensurePageSpeedBadge();
   if (!badge) return;
@@ -547,8 +621,7 @@ function placePageSpeedBadge() {
     return;
   }
   badge.style.display = 'inline-block';
-  badge.style.top = Math.round(rect.top + 10) + 'px';
-  badge.style.left = Math.round(rect.left + 10) + 'px';
+  assignSpeedBadgeAnchor(badge, speedBadgeAnchor(rect, pipState().speedBadge));
   badge.textContent = speedText(video);
 }
 
@@ -1508,6 +1581,7 @@ function buildDocumentPip(pipWindow) {
   state.seekTime = seekTime;
   state.seekBar = seekBar;
   state.speedLabel = speedLabel;
+  assignSpeedBadgeAnchor(speedLabel, speedBadgeAnchor(null, state.speedBadge));
   paintVolumeControls();
   paintPlayButton();
   paintSeek();
@@ -2112,6 +2186,7 @@ function observeVideos() {
 
 function installPipWatcher() {
   installPipMessenger();
+  loadSpeedBadgePlace();
   var state = pipState();
   if (state.installed) return;
   state.installed = true;
