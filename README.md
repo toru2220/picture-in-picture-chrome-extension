@@ -16,7 +16,7 @@ chrome://extensions/shortcuts
 
 The shortcuts below match Video Speed Controller. They adjust the video on
 the page, and they keep working inside the Picture-in-Picture window. The
-window also has − / + buttons. The current speed sits along the top of the video, on the page and inside Picture-in-Picture, in large dark type on a translucent yellow badge. Right-click the toolbar icon and choose Speed badge to put it at the top left, top center, or top right. Click it to reset. Press `V` on the page to hide that badge.
+window also has − / + buttons. The current speed sits on the video, on the page and inside Picture-in-Picture, in large dark type on a translucent yellow badge. Right-click the toolbar icon and choose Speed badge to place it at the top or bottom, on the left, center, or right. The badge hides three seconds after the pointer leaves the video, and comes back when the pointer returns. Click it to reset. Press `V` on the page to hide that badge.
 A speed you set is applied again when the player loads the next video.
 
 - `S` / `D` — slower / faster by 0.1×. Crossing 1× snaps to 1×.

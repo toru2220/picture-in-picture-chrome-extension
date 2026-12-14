@@ -19,12 +19,29 @@ chrome.action.onClicked.addListener((tab) => {
   });
 });
 
+const SPEED_BADGE_MENU = [
+  ["speedBadgeTopLeft", "Top left", "top-left"],
+  ["speedBadgeTopCenter", "Top center", "top-center"],
+  ["speedBadgeTopRight", "Top right", "top-right"],
+  ["speedBadgeBottomLeft", "Bottom left", "bottom-left"],
+  ["speedBadgeBottomCenter", "Bottom center", "bottom-center"],
+  ["speedBadgeBottomRight", "Bottom right", "bottom-right"],
+];
+
+function normalizeSpeedBadge(place) {
+  if (place === "left") return "top-left";
+  if (place === "center") return "top-center";
+  if (place === "right") return "top-right";
+  if (SPEED_BADGE_MENU.some((item) => item[2] === place)) return place;
+  return "top-left";
+}
+
 chrome.runtime.onInstalled.addListener(async () => {
   const { autoPip, speedBadge } = await chrome.storage.local.get({
     autoPip: true,
-    speedBadge: "left",
+    speedBadge: "top-left",
   });
-  const place = speedBadge === "center" || speedBadge === "right" ? speedBadge : "left";
+  const place = normalizeSpeedBadge(speedBadge);
   await chrome.contextMenus.removeAll();
   chrome.contextMenus.create({
     id: "autoPip",
@@ -38,11 +55,7 @@ chrome.runtime.onInstalled.addListener(async () => {
     contexts: ["action"],
     title: "Speed badge",
   });
-  [
-    ["speedBadgeLeft", "Top left", "left"],
-    ["speedBadgeCenter", "Top center", "center"],
-    ["speedBadgeRight", "Top right", "right"],
-  ].forEach(([id, title, value]) => {
+  SPEED_BADGE_MENU.forEach(([id, title, value]) => {
     chrome.contextMenus.create({
       id,
       parentId: "speedBadge",
@@ -68,12 +81,8 @@ chrome.contextMenus.onClicked.addListener((info) => {
     updateContentScripts(info.checked);
     return;
   }
-  const place = {
-    speedBadgeLeft: "left",
-    speedBadgeCenter: "center",
-    speedBadgeRight: "right",
-  }[info.menuItemId];
-  if (place) chrome.storage.local.set({ speedBadge: place });
+  const selected = SPEED_BADGE_MENU.find((item) => item[0] === info.menuItemId);
+  if (selected) chrome.storage.local.set({ speedBadge: selected[2] });
 });
 
 // Chrome keeps a single Picture-in-Picture window. The first tab to open

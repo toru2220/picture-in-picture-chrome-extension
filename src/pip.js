@@ -34,6 +34,9 @@ var PIP_SPEED_MAX = 16;
 var PIP_SPEED_STEP = 0.1;
 var PIP_SPEED_RESET = 1;
 var PIP_SPEED_FAST = 1.8;
+// The badge stays up while the pointer is on the video, then drops this long
+// after the pointer leaves. Coming back shows it at once.
+var PIP_SPEED_IDLE_MS = 3000;
 // Same yellow as the solid badge, at half opacity so the picture shows through.
 var PIP_SPEED_BADGE_BG = 'rgba(255,225,74,.5)';
 var PIP_SEEK_STEP = 10;
@@ -99,9 +102,14 @@ function pipState() {
     speedSource: null,
     onRateChange: null,
     speedLabel: null,
-    speedBadge: 'left',
+    speedBadge: 'top-left',
     pageSpeedBadge: null,
     pageSpeedHidden: false,
+    pageSpeedIdle: false,
+    pageSpeedIdleTimer: 0,
+    speedPointerInside: false,
+    pipSpeedIdle: false,
+    pipSpeedIdleTimer: 0,
     pageSpeedTimer: 0,
     controlsForce: null,
     pointerInside: false,
@@ -535,47 +543,68 @@ function ensurePageSpeedBadge() {
 }
 
 function normalizeSpeedPlace(place) {
-  if (place === 'center' || place === 'right') return place;
-  return 'left';
+  if (place === 'left') return 'top-left';
+  if (place === 'center') return 'top-center';
+  if (place === 'right') return 'top-right';
+  if (place === 'top-left' || place === 'top-center' || place === 'top-right' ||
+      place === 'bottom-left' || place === 'bottom-center' || place === 'bottom-right') {
+    return place;
+  }
+  return 'top-left';
+}
+
+function speedBadgeEdges(place) {
+  var parts = normalizeSpeedPlace(place).split('-');
+  return { vertical: parts[0], horizontal: parts[1] };
+}
+
+function speedBadgeTransform(horizontal, vertical, forPage) {
+  var x = horizontal === 'center' ? '-50%' : (horizontal === 'right' && forPage ? '-100%' : '');
+  var y = vertical === 'bottom' && forPage ? '-100%' : '';
+  if (x && y) return 'translate(' + x + ', ' + y + ')';
+  if (x) return 'translateX(' + x + ')';
+  if (y) return 'translateY(' + y + ')';
+  return 'none';
 }
 
 // Page badges are fixed to the video rectangle. The PiP badge is absolute
-// inside the PiP window, so it uses the same three anchors without a rect.
+// inside the PiP window, so it uses the same anchors without a rect. A bottom
+// PiP badge sits above the seek bar instead of on top of it.
 function speedBadgeAnchor(rect, place) {
-  place = normalizeSpeedPlace(place);
-  if (!rect) {
-    if (place === 'center') return { left: '50%', right: 'auto', transform: 'translateX(-50%)' };
-    if (place === 'right') return { left: 'auto', right: '10px', transform: 'none' };
-    return { left: '10px', right: 'auto', transform: 'none' };
-  }
-  var top = Math.round(rect.top + 10) + 'px';
-  if (place === 'center') {
-    return {
-      top: top,
-      left: Math.round(rect.left + rect.width / 2) + 'px',
-      right: 'auto',
-      transform: 'translateX(-50%)'
-    };
-  }
-  if (place === 'right') {
-    return {
-      top: top,
-      left: Math.round(rect.right - 10) + 'px',
-      right: 'auto',
-      transform: 'translateX(-100%)'
-    };
-  }
-  return {
-    top: top,
-    left: Math.round(rect.left + 10) + 'px',
-    right: 'auto',
-    transform: 'none'
+  var edges = speedBadgeEdges(place);
+  var horizontal = edges.horizontal;
+  var vertical = edges.vertical;
+  var anchor = {
+    transform: speedBadgeTransform(horizontal, vertical, !!rect)
   };
+  if (!rect) {
+    anchor.top = vertical === 'bottom' ? 'auto' : '10px';
+    anchor.bottom = vertical === 'bottom' ? '52px' : 'auto';
+    if (horizontal === 'center') {
+      anchor.left = '50%';
+      anchor.right = 'auto';
+    } else if (horizontal === 'right') {
+      anchor.left = 'auto';
+      anchor.right = '10px';
+    } else {
+      anchor.left = '10px';
+      anchor.right = 'auto';
+    }
+    return anchor;
+  }
+  anchor.bottom = 'auto';
+  anchor.top = Math.round((vertical === 'bottom' ? rect.bottom : rect.top) + (vertical === 'bottom' ? -10 : 10)) + 'px';
+  anchor.right = 'auto';
+  if (horizontal === 'center') anchor.left = Math.round(rect.left + rect.width / 2) + 'px';
+  else if (horizontal === 'right') anchor.left = Math.round(rect.right - 10) + 'px';
+  else anchor.left = Math.round(rect.left + 10) + 'px';
+  return anchor;
 }
 
 function assignSpeedBadgeAnchor(badge, anchor) {
   if (!badge || !badge.style || !anchor) return;
-  if (anchor.top) badge.style.top = anchor.top;
+  badge.style.top = anchor.top;
+  badge.style.bottom = anchor.bottom;
   badge.style.left = anchor.left;
   badge.style.right = anchor.right;
   badge.style.transform = anchor.transform;
@@ -594,7 +623,7 @@ function loadSpeedBadgePlace() {
   state.speedBadgeListening = true;
   if (!globalThis.chrome || !chrome.storage || !chrome.storage.local) return;
   try {
-    chrome.storage.local.get({ speedBadge: 'left' }, function (data) {
+    chrome.storage.local.get({ speedBadge: 'top-left' }, function (data) {
       var err = chrome.runtime && chrome.runtime.lastError;
       if (err) return;
       applySpeedBadgePlace(data && data.speedBadge);
@@ -610,6 +639,7 @@ function loadSpeedBadgePlace() {
 function placePageSpeedBadge() {
   var badge = ensurePageSpeedBadge();
   if (!badge) return;
+  var state = pipState();
   var video = pageSpeedVideo();
   if (!video) {
     badge.style.display = 'none';
@@ -620,9 +650,96 @@ function placePageSpeedBadge() {
     badge.style.display = 'none';
     return;
   }
-  badge.style.display = 'inline-block';
-  assignSpeedBadgeAnchor(badge, speedBadgeAnchor(rect, pipState().speedBadge));
+  assignSpeedBadgeAnchor(badge, speedBadgeAnchor(rect, state.speedBadge));
   badge.textContent = speedText(video);
+  badge.style.display = state.pageSpeedIdle ? 'none' : 'inline-block';
+}
+
+function paintPipSpeedVisibility() {
+  var state = pipState();
+  var label = state.speedLabel;
+  if (!label || !label.style) return;
+  label.style.opacity = state.pipSpeedIdle ? '0' : '1';
+  label.style.pointerEvents = state.pipSpeedIdle ? 'none' : 'auto';
+}
+
+function showPageSpeedBadgeHover() {
+  var state = pipState();
+  if (state.pageSpeedIdleTimer) {
+    clearTimeout(state.pageSpeedIdleTimer);
+    state.pageSpeedIdleTimer = 0;
+  }
+  if (!state.pageSpeedIdle) return;
+  state.pageSpeedIdle = false;
+  placePageSpeedBadge();
+}
+
+function schedulePageSpeedHide() {
+  var state = pipState();
+  if (state.pageSpeedIdleTimer || state.pageSpeedIdle) return;
+  state.pageSpeedIdleTimer = setTimeout(function () {
+    var current = pipState();
+    current.pageSpeedIdleTimer = 0;
+    current.pageSpeedIdle = true;
+    placePageSpeedBadge();
+  }, PIP_SPEED_IDLE_MS);
+}
+
+function showPipSpeedBadge() {
+  var state = pipState();
+  if (state.pipSpeedIdleTimer) {
+    clearTimeout(state.pipSpeedIdleTimer);
+    state.pipSpeedIdleTimer = 0;
+  }
+  if (!state.pipSpeedIdle) return;
+  state.pipSpeedIdle = false;
+  paintPipSpeedVisibility();
+}
+
+function schedulePipSpeedHide() {
+  var state = pipState();
+  if (state.pipSpeedIdleTimer || state.pipSpeedIdle) return;
+  state.pipSpeedIdleTimer = setTimeout(function () {
+    var current = pipState();
+    current.pipSpeedIdleTimer = 0;
+    current.pipSpeedIdle = true;
+    paintPipSpeedVisibility();
+  }, PIP_SPEED_IDLE_MS);
+}
+
+function pointerInsidePageVideo(event) {
+  var state = pipState();
+  if (state.pageSpeedBadge && event.target === state.pageSpeedBadge) return true;
+  var video = pageSpeedVideo();
+  if (!video || !video.getBoundingClientRect) return false;
+  var rect = video.getBoundingClientRect();
+  if (rect.width < 120 || rect.height < 68) return false;
+  return event.clientX >= rect.left && event.clientX <= rect.right &&
+    event.clientY >= rect.top && event.clientY <= rect.bottom;
+}
+
+// The page badge follows the pointer over the page video. The PiP badge has
+// its own hover on the PiP window, so pointer motion here leaves that alone.
+function onPageSpeedPointer(event) {
+  var state = pipState();
+  if (state.guestActive || documentPipWindow()) return;
+  var inside = pointerInsidePageVideo(event);
+  if (inside) {
+    state.speedPointerInside = true;
+    showPageSpeedBadgeHover();
+    return;
+  }
+  if (!state.speedPointerInside) return;
+  state.speedPointerInside = false;
+  schedulePageSpeedHide();
+}
+
+function onPageSpeedWindowLeave(event) {
+  if (event.relatedTarget) return;
+  var state = pipState();
+  if (!state.speedPointerInside) return;
+  state.speedPointerInside = false;
+  schedulePageSpeedHide();
 }
 
 function assignSpeed(source) {
@@ -970,7 +1087,13 @@ function onPipSpeedKey(event) {
   else if (action === 'display') {
     if (pipState().pipStage) togglePipControls();
     else {
-      pipState().pageSpeedHidden = !pipState().pageSpeedHidden;
+      var session = pipState();
+      session.pageSpeedHidden = !session.pageSpeedHidden;
+      if (!session.pageSpeedHidden) {
+        clearTimeout(session.pageSpeedIdleTimer);
+        session.pageSpeedIdleTimer = 0;
+        session.pageSpeedIdle = false;
+      }
       placePageSpeedBadge();
     }
   }
@@ -1496,7 +1619,7 @@ function buildDocumentPip(pipWindow) {
     '.pip-time{color:#fff;font:11px/1 system-ui,sans-serif;white-space:nowrap}',
     '.pip-speed-label{position:absolute;z-index:4;top:10px;left:10px;min-width:3.2em;border:0;',
     'border-radius:8px;padding:6px 10px;background:' + PIP_SPEED_BADGE_BG + ';color:#1a1a1a;',
-    '-webkit-appearance:none;appearance:none;',
+    '-webkit-appearance:none;appearance:none;opacity:1;transition:opacity .15s ease;',
     'font:700 22px/1 system-ui,sans-serif;cursor:pointer;box-shadow:0 1px 4px rgba(0,0,0,.45)}',
     '.pip-seekbar,.pip-tile-close{opacity:1;transition:opacity .15s ease}',
     '.pip-tile .pip-volume{opacity:0;pointer-events:none;transition:opacity .15s ease}',
@@ -1582,6 +1705,7 @@ function buildDocumentPip(pipWindow) {
   state.seekBar = seekBar;
   state.speedLabel = speedLabel;
   assignSpeedBadgeAnchor(speedLabel, speedBadgeAnchor(null, state.speedBadge));
+  paintPipSpeedVisibility();
   paintVolumeControls();
   paintPlayButton();
   paintSeek();
@@ -1670,6 +1794,7 @@ function bindPipControlsHover(pipWindow) {
   function show() {
     var session = pipState();
     session.pointerInside = true;
+    showPipSpeedBadge();
     if (session.controlsForce === 'hide') return;
     var stage = session.pipStage;
     if (stage && stage.classList) stage.classList.remove('pip-controls-hidden');
@@ -1678,6 +1803,7 @@ function bindPipControlsHover(pipWindow) {
     if (event && event.relatedTarget && root.contains(event.relatedTarget)) return;
     var session = pipState();
     session.pointerInside = false;
+    schedulePipSpeedHide();
     if (session.controlsForce === 'show') return;
     var stage = session.pipStage;
     if (stage && stage.classList) stage.classList.add('pip-controls-hidden');
@@ -2191,6 +2317,8 @@ function installPipWatcher() {
   if (state.installed) return;
   state.installed = true;
   document.addEventListener('keydown', onPipSpeedKey, true);
+  document.addEventListener('pointermove', onPageSpeedPointer, true);
+  document.addEventListener('mouseout', onPageSpeedWindowLeave, true);
   document.addEventListener('wheel', onPageSeekWheel, { capture: true, passive: false });
   window.addEventListener('scroll', placePageSpeedBadge, true);
   window.addEventListener('resize', placePageSpeedBadge);
