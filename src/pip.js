@@ -2877,6 +2877,23 @@ function applyGuestAnswer(pc, sdp) {
   }).catch(function () {});
 }
 
+// play() on a video that has reached the end seeks to the start and plays it
+// again, so the page never gets to open the next one. A pause in the middle
+// is a background tab and still needs to be resumed.
+function guestAtEnd(video) {
+  if (!video) return false;
+  if (video.ended) return true;
+  var duration = video.duration;
+  if (!isFinite(duration) || duration <= 0) return false;
+  return video.currentTime >= duration - 0.25;
+}
+
+function resumeGuestPlayback(video) {
+  if (!video || !video.play || !video.paused || guestAtEnd(video)) return;
+  var pending = video.play();
+  if (pending && pending.catch) pending.catch(function () {});
+}
+
 function bindGuestKeepAlive(video) {
   var state = pipState();
   unbindGuestKeepAlive();
@@ -2884,8 +2901,7 @@ function bindGuestKeepAlive(video) {
   state.guestKeepAlive = function () {
     var session = pipState();
     if (!session.guestActive || session.guestVideo !== video) return;
-    var pending = video.play && video.play();
-    if (pending && pending.catch) pending.catch(function () {});
+    resumeGuestPlayback(video);
   };
   state.guestKeepAliveVideo = video;
   video.addEventListener('pause', state.guestKeepAlive, true);
@@ -2904,10 +2920,7 @@ function applyGuestHide(video) {
   if (!video) return;
   // Leave the element visible. Hiding it makes the player a black box, and
   // Chrome then stops producing frames while audio keeps going.
-  if (video.paused && video.play) {
-    var pending = video.play();
-    if (pending && pending.catch) pending.catch(function () {});
-  }
+  resumeGuestPlayback(video);
 }
 
 function hideGuestVideo(video) {
@@ -3292,10 +3305,7 @@ function updateGuestTile() {
   var logical = state.guestVideo;
   if (!logical) return;
   applyGuestHide(logical);
-  if (logical.paused && logical.play) {
-    var pending = logical.play();
-    if (pending && pending.catch) pending.catch(function () {});
-  }
+  resumeGuestPlayback(logical);
   watchPipSession();
   var src = logical.currentSrc || '';
   if (src && state.guestCapturedSrc && src !== state.guestCapturedSrc) scheduleGuestRecapture(logical);
