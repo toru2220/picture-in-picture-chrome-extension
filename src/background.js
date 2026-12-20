@@ -344,6 +344,32 @@ async function handlePipMessage(message, tabId, frameId) {
     }
     return { ok: true };
   }
+  if (message.type === "pip-tile-time") {
+    if (pipHost && pipGuests.has(tabId)) {
+      sendTo(pipHost, {
+        type: "pip-tile-time",
+        fromTabId: tabId,
+        time: message.time,
+        duration: message.duration,
+        paused: !!message.paused,
+      });
+    }
+    return { ok: true };
+  }
+  if (message.type === "pip-tile-seek" || message.type === "pip-tile-play" || message.type === "pip-tile-speed") {
+    if (pipHost && tabId === pipHost.tabId) {
+      const guest = pipGuests.get(Number(message.tabId)) || pipGuests.get(message.tabId);
+      if (guest) {
+        sendTo(guest, {
+          type: message.type,
+          time: message.time,
+          delta: message.delta,
+          paused: !!message.paused,
+        });
+      }
+    }
+    return { ok: true };
+  }
   if (message.type === "pip-drop-guest") {
     dropGuest(message.tabId != null ? message.tabId : tabId);
     return { ok: true };

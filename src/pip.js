@@ -138,6 +138,10 @@ function pipState() {
     mutationObserver: null,
     guestActive: false,
     guestVideo: null,
+    guestUserPaused: false,
+    guestTimeVideo: null,
+    onGuestTime: null,
+    guestTimeTimer: 0,
     guestPc: null,
     guestStream: null,
     guestHidden: null,
@@ -362,6 +366,54 @@ function createTileVolume(doc) {
   bar.appendChild(slider);
   bar.appendChild(mute);
   return { bar: bar, slider: slider, mute: mute };
+}
+
+function createTileClose(doc, onClose) {
+  var close = doc.createElement('button');
+  close.type = 'button';
+  close.className = 'pip-tile-close';
+  close.setAttribute('aria-label', 'Close');
+  close.textContent = '\u00d7';
+  close.addEventListener('click', onClose);
+  return close;
+}
+
+function createTileControls(doc, tileId) {
+  var seekBar = doc.createElement('div');
+  seekBar.className = 'pip-seekbar';
+  seekBar.setAttribute('data-pip-tile', tileId);
+  var play = doc.createElement('button');
+  play.type = 'button';
+  play.className = 'pip-mute';
+  var slower = doc.createElement('button');
+  slower.type = 'button';
+  slower.className = 'pip-mute';
+  slower.textContent = '\u2212';
+  slower.setAttribute('aria-label', 'Slower');
+  slower.title = 'Slower (S)';
+  var faster = doc.createElement('button');
+  faster.type = 'button';
+  faster.className = 'pip-mute';
+  faster.textContent = '+';
+  faster.setAttribute('aria-label', 'Faster');
+  faster.title = 'Faster (D)';
+  var seek = doc.createElement('input');
+  seek.type = 'range';
+  seek.className = 'pip-seek';
+  seek.min = '0';
+  seek.max = '0';
+  seek.step = '0.1';
+  seek.value = '0';
+  seek.setAttribute('aria-label', 'Seek');
+  var seekTime = doc.createElement('span');
+  seekTime.className = 'pip-time';
+  seekBar.appendChild(play);
+  seekBar.appendChild(slower);
+  seekBar.appendChild(faster);
+  seekBar.appendChild(seek);
+  seekBar.appendChild(seekTime);
+  seekBar.addEventListener('wheel', onSeekBarWheel, { capture: true, passive: false });
+  return { bar: seekBar, play: play, slower: slower, faster: faster, seek: seek, time: seekTime };
 }
 
 function readVolume(source) {
@@ -947,13 +999,29 @@ function wheelSeekSeconds(event) {
   return pixels / 100 * PIP_WHEEL_SEEK_STEP;
 }
 
+function tileIdFromSeekBar(bar) {
+  if (!bar || !bar.getAttribute) return 'host';
+  return bar.getAttribute('data-pip-tile') || 'host';
+}
+
+function guestTabFromTile(tileId) {
+  if (!tileId || tileId.indexOf('guest:') !== 0) return null;
+  return tileId.slice(6);
+}
+
 function onSeekBarWheel(event) {
-  var source = pipState().documentPipSource;
-  if (!canSeek(source)) return;
   var seconds = wheelSeekSeconds(event);
   if (!seconds) return;
+  var tileId = tileIdFromSeekBar(event.currentTarget);
+  var tabId = guestTabFromTile(tileId);
   event.preventDefault();
   event.stopPropagation();
+  if (tabId != null) {
+    pipSend({ type: 'pip-tile-seek', tabId: tabId, delta: seconds });
+    return;
+  }
+  var source = pipState().documentPipSource;
+  if (!canSeek(source)) return;
   seekBy(source, seconds);
 }
 
@@ -1114,21 +1182,85 @@ function canSeek(source) {
   return !!(source && isFinite(source.duration) && source.duration > 0);
 }
 
+function paintSeekBar(bar, seek, timeLabel, duration, current, seeking) {
+  if (!bar || !seek) return;
+  var seekable = isFinite(duration) && duration > 0;
+  bar.hidden = !seekable;
+  if (!seekable) return;
+  seek.max = String(duration);
+  var shown = seeking ? Number(seek.value) : (current || 0);
+  if (!seeking) seek.value = String(shown);
+  if (timeLabel) timeLabel.textContent = formatPipTime(shown) + ' / ' + formatPipTime(duration);
+}
+
 function paintSeek() {
   var state = pipState();
   var source = state.documentPipSource;
-  var bar = state.seekSlider;
-  if (!bar) return;
-  var seekable = canSeek(source);
-  if (state.seekBar) state.seekBar.hidden = !seekable;
-  if (!seekable) return;
-  bar.max = String(source.duration);
-  var pending = state.seekApplyTimer && state.seekVideo === source && state.seekTarget != null;
-  var shown = state.seeking ? Number(bar.value) : (pending ? state.seekTarget : (source.currentTime || 0));
-  if (!state.seeking) bar.value = String(shown);
-  if (state.seekTime) {
-    state.seekTime.textContent = formatPipTime(shown) + ' / ' + formatPipTime(source.duration);
-  }
+  if (!state.seekSlider) return;
+  var pending = source && state.seekApplyTimer && state.seekVideo === source && state.seekTarget != null;
+  var current = pending ? state.seekTarget : (source && source.currentTime) || 0;
+  paintSeekBar(state.seekBar, state.seekSlider, state.seekTime, source && source.duration, current, state.seeking);
+}
+
+function paintGuestSeek(peer) {
+  if (!peer) return;
+  paintSeekBar(peer.seekBar, peer.seekSlider, peer.seekTime, peer.duration, peer.time, peer.seeking);
+  if (!peer.playButton) return;
+  var paused = !!peer.paused;
+  peer.playButton.innerHTML = paused ? PIP_ICON_PLAY : PIP_ICON_PAUSE;
+  peer.playButton.setAttribute('aria-label', paused ? 'Play' : 'Pause');
+}
+
+function rememberGuestTime(tabId, time, duration, paused) {
+  var state = pipState();
+  var peer = state.guestPeers && state.guestPeers[String(tabId)];
+  if (!peer) return;
+  var at = Number(time);
+  var length = Number(duration);
+  peer.time = isFinite(at) ? at : 0;
+  peer.duration = length;
+  peer.paused = !!paused;
+  paintGuestSeek(peer);
+}
+
+function bindGuestTileControls(tabId, controls) {
+  var state = pipState();
+  var peer = state.guestPeers && state.guestPeers[String(tabId)];
+  if (!peer || !controls) return;
+  peer.seekBar = controls.bar;
+  peer.seekSlider = controls.seek;
+  peer.seekTime = controls.time;
+  peer.playButton = controls.play;
+  peer.seeking = false;
+  paintGuestSeek(peer);
+  controls.seek.addEventListener('input', function () {
+    var current = pipState().guestPeers && pipState().guestPeers[String(tabId)];
+    if (!current) return;
+    current.seeking = true;
+    paintGuestSeek(current);
+  });
+  controls.seek.addEventListener('change', function () {
+    var current = pipState().guestPeers && pipState().guestPeers[String(tabId)];
+    if (!current) return;
+    current.seeking = false;
+    current.time = Number(controls.seek.value);
+    pipSend({ type: 'pip-tile-seek', tabId: tabId, time: current.time });
+    paintGuestSeek(current);
+  });
+  controls.play.addEventListener('click', function () {
+    var current = pipState().guestPeers && pipState().guestPeers[String(tabId)];
+    if (!current) return;
+    var pause = !current.paused;
+    current.paused = pause;
+    paintGuestSeek(current);
+    pipSend({ type: 'pip-tile-play', tabId: tabId, paused: pause });
+  });
+  controls.slower.addEventListener('click', function () {
+    pipSend({ type: 'pip-tile-speed', tabId: tabId, delta: -PIP_SPEED_STEP });
+  });
+  controls.faster.addEventListener('click', function () {
+    pipSend({ type: 'pip-tile-speed', tabId: tabId, delta: PIP_SPEED_STEP });
+  });
 }
 
 function unbindSeek(state) {
@@ -1645,49 +1777,25 @@ function buildDocumentPip(pipWindow) {
   hostTile.className = 'pip-tile';
   grid.appendChild(hostTile);
   stage.appendChild(grid);
+  var hostClose = createTileClose(doc, closeHostTile);
+  hostTile.appendChild(hostClose);
   var hostVolume = createTileVolume(doc);
   hostTile.appendChild(hostVolume.bar);
   var slider = hostVolume.slider;
   var mute = hostVolume.mute;
-  var seekBar = doc.createElement('div');
-  seekBar.className = 'pip-seekbar';
-  var play = doc.createElement('button');
-  play.type = 'button';
-  play.className = 'pip-mute';
-  var seek = doc.createElement('input');
-  seek.type = 'range';
-  seek.className = 'pip-seek';
-  seek.min = '0';
-  seek.max = '0';
-  seek.step = '0.1';
-  seek.value = '0';
-  seek.setAttribute('aria-label', 'Seek');
-  var seekTime = doc.createElement('span');
-  seekTime.className = 'pip-time';
-  var slower = doc.createElement('button');
-  slower.type = 'button';
-  slower.className = 'pip-mute';
-  slower.textContent = '\u2212';
-  slower.setAttribute('aria-label', 'Slower');
-  slower.title = 'Slower (S)';
+  var hostControls = createTileControls(doc, 'host');
+  var seekBar = hostControls.bar;
+  var play = hostControls.play;
+  var seek = hostControls.seek;
+  var seekTime = hostControls.time;
+  var slower = hostControls.slower;
+  var faster = hostControls.faster;
   var speedLabel = doc.createElement('button');
   speedLabel.type = 'button';
   speedLabel.className = 'pip-speed-label';
   speedLabel.setAttribute('aria-label', 'Reset speed');
   speedLabel.title = 'Reset speed (R)';
-  var faster = doc.createElement('button');
-  faster.type = 'button';
-  faster.className = 'pip-mute';
-  faster.textContent = '+';
-  faster.setAttribute('aria-label', 'Faster');
-  faster.title = 'Faster (D)';
-  seekBar.appendChild(play);
-  seekBar.appendChild(slower);
-  seekBar.appendChild(faster);
-  seekBar.appendChild(seek);
-  seekBar.appendChild(seekTime);
-  seekBar.addEventListener('wheel', onSeekBarWheel, { capture: true, passive: false });
-  stage.appendChild(seekBar);
+  hostTile.appendChild(seekBar);
   stage.appendChild(speedLabel);
   doc.body.appendChild(stage);
 
@@ -2559,6 +2667,22 @@ function onPipRuntimeMessage(message, sender, sendResponse) {
     else applyRemoteTileVolume(message.volume, message.muted);
     return;
   }
+  if (message.type === 'pip-tile-time') {
+    if (message.fromTabId != null) rememberGuestTime(message.fromTabId, message.time, message.duration, message.paused);
+    return;
+  }
+  if (message.type === 'pip-tile-seek') {
+    applyRemoteTileSeek(message);
+    return;
+  }
+  if (message.type === 'pip-tile-play') {
+    applyRemoteTilePlay(message.paused);
+    return;
+  }
+  if (message.type === 'pip-tile-speed') {
+    applyRemoteTileSpeed(message.delta);
+    return;
+  }
   if (message.type === 'pip-add') acceptGuestOffer(message);
   else if (message.type === 'pip-signal') {
     if (message.fromTabId != null) acceptHostSignal(message);
@@ -2617,7 +2741,34 @@ function evictHostTile() {
   var tile = state.pipHostTile;
   if (tile && tile.parentNode && tile.parentNode.removeChild) tile.parentNode.removeChild(tile);
   state.pipHostTile = null;
+  state.seekBar = null;
+  state.seekSlider = null;
+  state.seekTime = null;
+  state.playButton = null;
+  state.volumeSlider = null;
+  state.volumeMute = null;
   layoutPipGrid();
+}
+
+function closeHostTile() {
+  var state = pipState();
+  var peers = state.guestPeers || {};
+  if (!Object.keys(peers).length) {
+    exitExtensionPip();
+    return;
+  }
+  forgetTile('host');
+  evictHostTile();
+}
+
+function closePipIfEmpty() {
+  var state = pipState();
+  if (state.closingDocumentPip || state.closingEmptyPip) return;
+  if (!state.hostEvicted || !documentPipWindow()) return;
+  if (state.guestPeers && Object.keys(state.guestPeers).length) return;
+  state.closingEmptyPip = true;
+  exitExtensionPip();
+  state.closingEmptyPip = false;
 }
 
 function evictGuestTile(tabId) {
@@ -2662,6 +2813,7 @@ function removeGuestTile(tabId) {
     peer.tile.parentNode.removeChild(peer.tile);
   }
   layoutPipGrid();
+  closePipIfEmpty();
 }
 
 function remoteStreamFromTrack(event) {
@@ -2763,12 +2915,7 @@ function mountGuestTile(tabId, stream) {
   video.srcObject = stream;
   if (document.documentElement) document.documentElement.appendChild(video);
   playMuted(video);
-  var close = doc.createElement('button');
-  close.type = 'button';
-  close.className = 'pip-tile-close';
-  close.setAttribute('aria-label', 'Close');
-  close.textContent = '\u00d7';
-  close.addEventListener('click', function () {
+  var close = createTileClose(doc, function () {
     pipSend({ type: 'pip-drop-guest', tabId: tabId });
   });
   tile.appendChild(close);
@@ -2776,6 +2923,9 @@ function mountGuestTile(tabId, stream) {
   var volume = createTileVolume(doc);
   tile.appendChild(volume.bar);
   bindGuestTileVolume(tabId, volume);
+  var controls = createTileControls(doc, 'guest:' + tabId);
+  tile.appendChild(controls.bar);
+  bindGuestTileControls(tabId, controls);
   grid.appendChild(tile);
   if (video.style) video.style.cssText = '';
   video.srcObject = stream;
@@ -2889,6 +3039,7 @@ function guestAtEnd(video) {
 }
 
 function resumeGuestPlayback(video) {
+  if (pipState().guestUserPaused) return;
   if (!video || !video.play || !video.paused || guestAtEnd(video)) return;
   var pending = video.play();
   if (pending && pending.catch) pending.catch(function () {});
@@ -2988,11 +3139,13 @@ function startGuestTile(video) {
     }
     stopGuestCapture(false);
     state.guestActive = true;
+    state.guestUserPaused = false;
     state.guestVideo = video;
     state.guestStream = stream;
     hideGuestVideo(video);
     bindGuestKeepAlive(video);
     bindGuestVolumeReport(video);
+    bindGuestTimeReport(video);
     bindGuestRecapture(video);
     state.guestCapturedSrc = video.currentSrc || '';
     state.guestCapturedGeneration = state.guestMediaGeneration || 0;
@@ -3062,6 +3215,94 @@ function bindGuestVolumeReport(video) {
     reportGuestVolume();
   };
   video.addEventListener('volumechange', state.onGuestVolume);
+}
+
+function reportGuestTime() {
+  var state = pipState();
+  var video = state.guestVideo;
+  if (!state.guestActive || !video) return;
+  pipSend({
+    type: 'pip-tile-time',
+    time: video.currentTime || 0,
+    duration: video.duration,
+    paused: !!video.paused || !!video.ended,
+    report: true
+  });
+}
+
+function scheduleGuestTimeReport() {
+  var state = pipState();
+  if (state.guestTimeTimer) return;
+  state.guestTimeTimer = setTimeout(function () {
+    pipState().guestTimeTimer = 0;
+    reportGuestTime();
+  }, 250);
+}
+
+function bindGuestTimeReport(video) {
+  var state = pipState();
+  if (state.guestTimeVideo && state.onGuestTime && state.guestTimeVideo.removeEventListener) {
+    state.guestTimeVideo.removeEventListener('timeupdate', state.onGuestTime);
+    state.guestTimeVideo.removeEventListener('durationchange', state.onGuestTime);
+    state.guestTimeVideo.removeEventListener('seeked', state.onGuestTime);
+    state.guestTimeVideo.removeEventListener('play', state.onGuestTime);
+    state.guestTimeVideo.removeEventListener('pause', state.onGuestTime);
+    state.guestTimeVideo.removeEventListener('ended', state.onGuestTime);
+  }
+  if (state.guestTimeTimer) {
+    clearTimeout(state.guestTimeTimer);
+    state.guestTimeTimer = 0;
+  }
+  state.guestTimeVideo = video || null;
+  if (!video || !video.addEventListener) {
+    state.onGuestTime = null;
+    return;
+  }
+  state.onGuestTime = function (event) {
+    if (event && event.type === 'play') pipState().guestUserPaused = false;
+    if (event && (event.type === 'timeupdate')) scheduleGuestTimeReport();
+    else reportGuestTime();
+  };
+  video.addEventListener('timeupdate', state.onGuestTime);
+  video.addEventListener('durationchange', state.onGuestTime);
+  video.addEventListener('seeked', state.onGuestTime);
+  video.addEventListener('play', state.onGuestTime);
+  video.addEventListener('pause', state.onGuestTime);
+  video.addEventListener('ended', state.onGuestTime);
+  reportGuestTime();
+}
+
+function applyRemoteTileSeek(message) {
+  var state = pipState();
+  var video = state.guestVideo;
+  if (!state.guestActive || !video || !message) return;
+  if (message.delta) seekBy(video, Number(message.delta));
+  else if (message.time != null && isFinite(Number(message.time))) scheduleSeek(video, Number(message.time));
+}
+
+function applyRemoteTilePlay(paused) {
+  var state = pipState();
+  var video = state.guestVideo;
+  if (!state.guestActive || !video) return;
+  if (paused) {
+    state.guestUserPaused = true;
+    try { video.pause(); } catch (e) {}
+  } else {
+    state.guestUserPaused = false;
+    if (video.play) {
+      var pending = video.play();
+      if (pending && pending.catch) pending.catch(function () {});
+    }
+  }
+  reportGuestTime();
+}
+
+function applyRemoteTileSpeed(delta) {
+  var state = pipState();
+  if (!state.guestActive || !state.guestVideo) return;
+  var step = Number(delta);
+  if (!isFinite(step) || !step) return;
+  changeSpeed(step);
 }
 
 function applyRemoteTileVolume(volume, muted) {
@@ -3241,7 +3482,9 @@ function stopGuestCapture(pause) {
   var state = pipState();
   unbindGuestKeepAlive();
   bindGuestVolumeReport(null);
+  bindGuestTimeReport(null);
   bindGuestRecapture(null);
+  state.guestUserPaused = false;
   if (state.guestRecaptureTimer) {
     clearTimeout(state.guestRecaptureTimer);
     state.guestRecaptureTimer = 0;
@@ -3292,10 +3535,12 @@ function retargetGuest(video) {
   restoreGuestVideo(true);
   hideGuestVideo(video);
   state.guestVideo = video;
+  state.guestUserPaused = false;
   state.guestMediaGeneration = (state.guestMediaGeneration || 0) + 1;
   holdSpeed(video);
   bindGuestKeepAlive(video);
   bindGuestVolumeReport(video);
+  bindGuestTimeReport(video);
   bindGuestRecapture(video);
   refreshGuestCapture(video);
 }
