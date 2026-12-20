@@ -522,6 +522,15 @@ function writeVolume(source) {
   if (state.volumePinned) defendPinnedVolume(source);
 }
 
+function applyPinnedVolume(source) {
+  var state = pipState();
+  if (!source || !state.volumePinned) return;
+  state.volumeSource = source;
+  if (state.volume == null) state.volume = state.muted ? 0 : (state.lastAudible || 1);
+  assignVolume(source);
+  defendPinnedVolume(source);
+}
+
 function clampSpeed(speed) {
   var next = Math.min(PIP_SPEED_MAX, Math.max(PIP_SPEED_MIN, speed));
   return Number(next.toFixed(2));
@@ -1312,13 +1321,13 @@ function bindDocumentPlayback(source) {
 function unbindVolume(state) {
   if (!state.volumeSource) return;
   if (state.onVolumeChange) {
-    state.volumeSource.removeEventListener('volumechange', state.onVolumeChange);
+    state.volumeSource.removeEventListener('volumechange', state.onVolumeChange, true);
   }
   if (state.onPinnedVolume) {
-    state.volumeSource.removeEventListener('play', state.onPinnedVolume);
-    state.volumeSource.removeEventListener('playing', state.onPinnedVolume);
-    state.volumeSource.removeEventListener('loadeddata', state.onPinnedVolume);
-    state.volumeSource.removeEventListener('emptied', state.onPinnedVolume);
+    state.volumeSource.removeEventListener('play', state.onPinnedVolume, true);
+    state.volumeSource.removeEventListener('playing', state.onPinnedVolume, true);
+    state.volumeSource.removeEventListener('loadeddata', state.onPinnedVolume, true);
+    state.volumeSource.removeEventListener('emptied', state.onPinnedVolume, true);
   }
   state.volumeSource = null;
   state.onVolumeChange = null;
@@ -1350,11 +1359,11 @@ function bindDocumentVolume(source) {
     }
     readVolume(source);
   };
-  source.addEventListener('volumechange', state.onVolumeChange);
-  source.addEventListener('play', state.onPinnedVolume);
-  source.addEventListener('playing', state.onPinnedVolume);
-  source.addEventListener('loadeddata', state.onPinnedVolume);
-  source.addEventListener('emptied', state.onPinnedVolume);
+  source.addEventListener('volumechange', state.onVolumeChange, true);
+  source.addEventListener('play', state.onPinnedVolume, true);
+  source.addEventListener('playing', state.onPinnedVolume, true);
+  source.addEventListener('loadeddata', state.onPinnedVolume, true);
+  source.addEventListener('emptied', state.onPinnedVolume, true);
 }
 
 function stopDocumentPipFit() {
@@ -1692,9 +1701,14 @@ function attachSourceToDocumentPip(source) {
   var stage = state.pipStage;
   var tile = state.pipHostTile || stage;
   if (!source || !stage) return false;
-  if (state.documentPipSource === source && source.parentNode === tile) return true;
+  if (state.documentPipSource === source && source.parentNode === tile) {
+    applyPinnedVolume(source);
+    return true;
+  }
   var wasPlaying = !source.paused && !source.ended;
   if (source.ownerDocument === document) notePipSize(source);
+  // Mute before the move. The next video may already be playing at the page level.
+  applyPinnedVolume(source);
   restoreParkedVideo(true);
   var box = source.getBoundingClientRect();
   state.parkedVideo = {
@@ -1710,16 +1724,18 @@ function attachSourceToDocumentPip(source) {
   };
   tile.appendChild(source);
   watchDocumentPipFit(source);
-  if (wasPlaying) {
-    var result = source.play();
-    if (result && result.catch) result.catch(function () {});
-  }
   state.documentPipSource = source;
   bindDocumentVolume(source);
   bindDocumentPlayback(source);
   bindDocumentSeek(source);
+  // The next video often starts at the page's own level. Apply the PiP level,
+  // including mute, before playback so a muted tile does not leak a moment of sound.
   writeVolume(source);
   holdSpeed(source);
+  if (wasPlaying) {
+    var result = source.play();
+    if (result && result.catch) result.catch(function () {});
+  }
   markPipVideo(source);
   rememberHostTile();
   return true;
@@ -3041,6 +3057,7 @@ function guestAtEnd(video) {
 function resumeGuestPlayback(video) {
   if (pipState().guestUserPaused) return;
   if (!video || !video.play || !video.paused || guestAtEnd(video)) return;
+  applyPinnedVolume(video);
   var pending = video.play();
   if (pending && pending.catch) pending.catch(function () {});
 }
@@ -3071,6 +3088,7 @@ function applyGuestHide(video) {
   if (!video) return;
   // Leave the element visible. Hiding it makes the player a black box, and
   // Chrome then stops producing frames while audio keeps going.
+  applyPinnedVolume(video);
   resumeGuestPlayback(video);
 }
 
@@ -3203,7 +3221,11 @@ function reportGuestVolume() {
 function bindGuestVolumeReport(video) {
   var state = pipState();
   if (state.guestVolumeVideo && state.onGuestVolume && state.guestVolumeVideo.removeEventListener) {
-    state.guestVolumeVideo.removeEventListener('volumechange', state.onGuestVolume);
+    state.guestVolumeVideo.removeEventListener('volumechange', state.onGuestVolume, true);
+    state.guestVolumeVideo.removeEventListener('play', state.onGuestVolume, true);
+    state.guestVolumeVideo.removeEventListener('playing', state.onGuestVolume, true);
+    state.guestVolumeVideo.removeEventListener('loadeddata', state.onGuestVolume, true);
+    state.guestVolumeVideo.removeEventListener('emptied', state.onGuestVolume, true);
   }
   state.guestVolumeVideo = video;
   if (!video || !video.addEventListener) {
@@ -3211,10 +3233,23 @@ function bindGuestVolumeReport(video) {
     return;
   }
   state.onGuestVolume = function () {
-    if (pipState().applyingVolume) return;
+    var session = pipState();
+    if (session.applyingVolume) return;
+    if (session.volumePinned) {
+      if (session.volumeSource !== video) session.volumeSource = video;
+      if (!volumeMatches(video, session)) {
+        assignVolume(video);
+        defendPinnedVolume(video);
+      }
+      return;
+    }
     reportGuestVolume();
   };
-  video.addEventListener('volumechange', state.onGuestVolume);
+  video.addEventListener('volumechange', state.onGuestVolume, true);
+  video.addEventListener('play', state.onGuestVolume, true);
+  video.addEventListener('playing', state.onGuestVolume, true);
+  video.addEventListener('loadeddata', state.onGuestVolume, true);
+  video.addEventListener('emptied', state.onGuestVolume, true);
 }
 
 function reportGuestTime() {
@@ -3550,6 +3585,7 @@ function updateGuestTile() {
   var logical = state.guestVideo;
   if (!logical) return;
   applyGuestHide(logical);
+  applyPinnedVolume(logical);
   resumeGuestPlayback(logical);
   watchPipSession();
   var src = logical.currentSrc || '';
