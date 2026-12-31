@@ -37,6 +37,9 @@ var PIP_SPEED_FAST = 1.8;
 // The badge stays up while the pointer is on the video, then drops this long
 // after the pointer leaves. Coming back shows it at once.
 var PIP_SPEED_IDLE_MS = 3000;
+// A speed change shows the badge even while the pointer is away, then hides
+// it again once this window has passed.
+var PIP_SPEED_FLASH_MS = 500;
 // Same yellow as the solid badge, at half opacity so the picture shows through.
 var PIP_SPEED_BADGE_BG = 'rgba(255,225,74,.5)';
 var PIP_SEEK_STEP = 10;
@@ -110,6 +113,8 @@ function pipState() {
     speedPointerInside: false,
     pipSpeedIdle: false,
     pipSpeedIdleTimer: 0,
+    speedFlashTimer: 0,
+    speedFlashUntil: 0,
     pageSpeedTimer: 0,
     controlsForce: null,
     pointerInside: false,
@@ -713,15 +718,43 @@ function placePageSpeedBadge() {
   }
   assignSpeedBadgeAnchor(badge, speedBadgeAnchor(rect, state.speedBadge));
   badge.textContent = speedText(video);
-  badge.style.display = state.pageSpeedIdle ? 'none' : 'inline-block';
+  badge.style.display = pageSpeedConcealed() ? 'none' : 'inline-block';
+}
+
+function speedFlashActive() {
+  var until = pipState().speedFlashUntil;
+  return !!until && Date.now() < until;
+}
+
+function pageSpeedConcealed() {
+  return !!pipState().pageSpeedIdle && !speedFlashActive();
+}
+
+function pipSpeedConcealed() {
+  return !!pipState().pipSpeedIdle && !speedFlashActive();
 }
 
 function paintPipSpeedVisibility() {
-  var state = pipState();
-  var label = state.speedLabel;
+  var label = pipState().speedLabel;
   if (!label || !label.style) return;
-  label.style.opacity = state.pipSpeedIdle ? '0' : '1';
-  label.style.pointerEvents = state.pipSpeedIdle ? 'none' : 'auto';
+  var hidden = pipSpeedConcealed();
+  label.style.opacity = hidden ? '0' : '1';
+  label.style.pointerEvents = hidden ? 'none' : 'auto';
+}
+
+function flashSpeedBadge() {
+  var state = pipState();
+  state.speedFlashUntil = Date.now() + PIP_SPEED_FLASH_MS;
+  clearTimeout(state.speedFlashTimer);
+  state.speedFlashTimer = setTimeout(function () {
+    var current = pipState();
+    current.speedFlashTimer = 0;
+    current.speedFlashUntil = 0;
+    placePageSpeedBadge();
+    paintPipSpeedVisibility();
+  }, PIP_SPEED_FLASH_MS);
+  placePageSpeedBadge();
+  paintPipSpeedVisibility();
 }
 
 function showPageSpeedBadgeHover() {
@@ -919,6 +952,7 @@ function applySpeed(video, speed) {
   bindSpeed(video);
   assignSpeed(video);
   paintSpeed();
+  flashSpeedBadge();
   defendPinnedSpeed(video);
   flashPipControls();
 }
